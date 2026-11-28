@@ -51,6 +51,8 @@ EOF
 apt-get update
 apt-get install -y frr frr-pythontools charon-systemd strongswan-swanctl
 
+systemctl disable --now strongswan-starter.service 2>/dev/null || true
+systemctl mask strongswan-starter.service 2>/dev/null || true
 if dpkg -s strongswan-starter >/dev/null 2>&1; then
   apt-get purge -y strongswan-starter
 fi

@@ -1,0 +1,115 @@
+connections {
+  tenant-a-edge-a {
+    version = 2
+    local_addrs = @VPS1_PUBLIC_IP@
+    remote_addrs = @VPS2_PUBLIC_IP@
+    if_id_in = 101
+    if_id_out = 101
+    proposals = aes256gcm16-prfsha256-x25519,aes128gcm16-prfsha256-x25519
+    dpd_delay = 15s
+
+    local {
+      auth = psk
+      id = vps1-hub-tenant-a
+    }
+    remote {
+      auth = psk
+      id = vps2-edge-a-tenant-a
+    }
+    children {
+      net-a-1 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        esp_proposals = aes256gcm16-x25519,aes128gcm16-x25519
+        dpd_action = restart
+        start_action = trap|start
+      }
+    }
+  }
+
+  tenant-a-edge-b {
+    version = 2
+    local_addrs = @VPS1_PUBLIC_IP@
+    remote_addrs = @VPS3_PUBLIC_IP@
+    if_id_in = 102
+    if_id_out = 102
+    proposals = aes256gcm16-prfsha256-x25519,aes128gcm16-prfsha256-x25519
+    dpd_delay = 15s
+
+    local {
+      auth = psk
+      id = vps1-hub-tenant-a
+    }
+    remote {
+      auth = psk
+      id = vps3-edge-b-tenant-a
+    }
+    children {
+      net-a-2 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        esp_proposals = aes256gcm16-x25519,aes128gcm16-x25519
+        dpd_action = restart
+        start_action = trap|start
+      }
+    }
+  }
+
+  tenant-b-edge-a {
+    version = 2
+    local_addrs = @VPS1_PUBLIC_IP@
+    remote_addrs = @VPS2_PUBLIC_IP@
+    if_id_in = 201
+    if_id_out = 201
+    proposals = aes256gcm16-prfsha256-x25519,aes128gcm16-prfsha256-x25519
+    dpd_delay = 15s
+
+    local {
+      auth = psk
+      id = vps1-hub-tenant-b
+    }
+    remote {
+      auth = psk
+      id = vps2-edge-a-tenant-b
+    }
+    children {
+      net-b-1 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        esp_proposals = aes256gcm16-x25519,aes128gcm16-x25519
+        dpd_action = restart
+        start_action = trap|start
+      }
+    }
+  }
+
+  tenant-b-edge-b {
+    version = 2
+    local_addrs = @VPS1_PUBLIC_IP@
+    remote_addrs = @VPS3_PUBLIC_IP@
+    if_id_in = 202
+    if_id_out = 202
+    proposals = aes256gcm16-prfsha256-x25519,aes128gcm16-prfsha256-x25519
+    dpd_delay = 15s
+
+    local {
+      auth = psk
+      id = vps1-hub-tenant-b
+    }
+    remote {
+      auth = psk
+      id = vps3-edge-b-tenant-b
+    }
+    children {
+      net-b-2 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        esp_proposals = aes256gcm16-x25519,aes128gcm16-x25519
+        dpd_action = restart
+        start_action = trap|start
+      }
+    }
+  }
+}
+
+include /etc/swanctl/conf.d/*.conf

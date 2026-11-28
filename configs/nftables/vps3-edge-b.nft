@@ -1,0 +1,50 @@
+table inet filter
+flush table inet filter
+
+table inet filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    iifname "lo" accept
+    ct state invalid drop
+    ct state established,related accept
+
+    ip protocol icmp icmp type {
+      echo-request,
+      destination-unreachable,
+      time-exceeded,
+      parameter-problem
+    } accept
+
+    ip6 nexthdr ipv6-icmp icmpv6 type {
+      echo-request,
+      destination-unreachable,
+      packet-too-big,
+      time-exceeded,
+      parameter-problem,
+      nd-neighbor-solicit,
+      nd-neighbor-advert,
+      nd-router-advert
+    } accept
+
+    tcp dport 22 ct state new accept
+    udp dport { 500, 4500, 51819, 51821, 51822 } accept
+    ip protocol esp accept
+
+    iifname "wg-mgmt" ip saddr 10.200.0.0/24 tcp dport 9100 ct state new accept
+    iifname { "xfrm-a-2", "xfrm-b-2" } tcp dport 179 ct state new accept
+    iifname { "xfrm-a-2", "xfrm-b-2" } udp dport { 3784, 3785, 4784 } accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+
+    tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+    ct state invalid drop
+    ct state established,related accept
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

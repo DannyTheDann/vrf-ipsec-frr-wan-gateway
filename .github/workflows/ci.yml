@@ -1,0 +1,155 @@
+---
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install static linters, FRR, and nftables
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ca-certificates \
+            curl \
+            gnupg \
+            nftables \
+            python3 \
+            shellcheck \
+            shfmt \
+            yamllint
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://deb.frrouting.org/frr/keys.gpg |
+            sudo tee /etc/apt/keyrings/frr.gpg >/dev/null
+          KEY=/etc/apt/keyrings/frr.gpg
+          URL=https://deb.frrouting.org/frr
+          echo "deb [signed-by=${KEY}] ${URL} noble frr-stable" |
+            sudo tee /etc/apt/sources.list.d/frr.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y frr frr-pythontools
+
+      - name: Verify Unix LF line endings
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          exts = (".sh", ".conf", ".service", ".yml", ".yaml", ".nft", ".tmpl")
+          bad = []
+          for root, _, files in os.walk("."):
+              if ".git" in root.split(os.sep):
+                  continue
+              for name in files:
+                  if name.endswith(exts):
+                      path = os.path.join(root, name)
+                      with open(path, "rb") as fh:
+                          if b"\r\n" in fh.read():
+                              bad.append(path)
+          if bad:
+              print("CRLF detected:", bad, file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Run shellcheck, shfmt, and yamllint
+        run: |
+          find . -path ./.git -prune -o -type f -name '*.sh' -print0 |
+            xargs -0 shellcheck -S warning
+          find . -path ./.git -prune -o -type f -name '*.sh' -print0 |
+            xargs -0 shfmt -d -i 2
+          find . -path ./.git -prune -o -type f \
+            \( -name '*.yml' -o -name '*.yaml' \) -print0 |
+            xargs -0 yamllint -d relaxed
+
+      - name: Dry-run FRR and nftables configurations
+        run: |
+          sudo install -m 0640 -o frr -g frr \
+            configs/frr/daemons /etc/frr/daemons
+          for cfg in configs/frr/vps*.conf; do
+            sudo vtysh --dryrun -f "$cfg"
+          done
+          for ruleset in configs/nftables/*.nft; do
+            sudo nft -c -f "$ruleset"
+          done
+
+  netns-drills:
+    runs-on: ubuntu-24.04
+    needs: static-checks
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FRR, strongSwan, and netns tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ca-certificates \
+            charon-systemd \
+            curl \
+            gnupg \
+            iproute2 \
+            nftables \
+            python3 \
+            strongswan-swanctl \
+            tcpdump
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://deb.frrouting.org/frr/keys.gpg |
+            sudo tee /etc/apt/keyrings/frr.gpg >/dev/null
+          KEY=/etc/apt/keyrings/frr.gpg
+          URL=https://deb.frrouting.org/frr
+          echo "deb [signed-by=${KEY}] ${URL} noble frr-stable" |
+            sudo tee /etc/apt/sources.list.d/frr.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y frr frr-pythontools
+
+      - name: Probe VRF, XFRM, and nftables kernel modules
+        id: kmods
+        run: |
+          missing=0
+          for mod in vrf xfrm_interface nf_tables; do
+            if ! sudo modprobe "$mod" 2>/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y \
+                "linux-modules-extra-$(uname -r)" || true
+              if ! sudo modprobe "$mod" 2>/dev/null; then
+                echo "::notice::Kernel module ${mod} unavailable on runner"
+                missing=1
+              fi
+            fi
+          done
+          echo "skip_drills=${missing}" >>"$GITHUB_OUTPUT"
+
+      - name: Verify systemd drop-ins and frr-reload.py --test
+        run: |
+          sudo install -m 0644 configs/sysctl/99-vrf-xfrm.conf \
+            /etc/sysctl.d/99-vrf-xfrm.conf
+          sudo sysctl -p /etc/sysctl.d/99-vrf-xfrm.conf || true
+          sudo install -m 0640 -o frr -g frr \
+            configs/frr/daemons /etc/frr/daemons
+          sudo install -m 0640 -o frr -g frr \
+            configs/frr/vps1-hub.conf /etc/frr/frr.conf
+          sudo install -d -m 0755 /etc/systemd/system/frr.service.d
+          sudo install -m 0644 systemd/frr.service.d/hardening.conf \
+            /etc/systemd/system/frr.service.d/hardening.conf
+          sudo install -m 0644 configs/swanctl/strongswan.conf \
+            /etc/strongswan.conf
+          sudo install -d -m 0755 /etc/systemd/system/strongswan.service.d
+          sudo install -m 0644 systemd/strongswan.service.d/hardening.conf \
+            /etc/systemd/system/strongswan.service.d/hardening.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart strongswan.service
+          sudo systemctl restart frr.service
+          sudo systemctl is-active --quiet strongswan.service
+          sudo systemctl is-active --quiet frr.service
+          sudo /usr/lib/frr/frr-reload.py --test \
+            --input configs/frr/vps1-hub.conf
+          sudo systemctl stop frr.service strongswan.service
+
+      - name: Run isolated ip netns VRF and IPsec drills
+        if: steps.kmods.outputs.skip_drills == '0'
+        run: sudo ./scripts/lab.sh drill

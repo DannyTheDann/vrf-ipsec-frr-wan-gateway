@@ -1,0 +1,50 @@
+---
+vrfs:
+  vrf-tenant-a:
+    table: 100
+    unreachable_default_metric: 4278198272
+    overlapping_hub_subnet: 10.10.0.0/24
+    edge_a_subnet: 10.10.1.0/24
+    edge_b_subnet: 10.10.2.0/24
+    xfrm_interfaces:
+      xfrm-a-1:
+        if_id: 101
+        mtu: 1400
+        endpoints:
+          vps1-hub: 172.16.101.1/30
+          vps2-edge-a: 172.16.101.2/30
+      xfrm-a-2:
+        if_id: 102
+        mtu: 1400
+        endpoints:
+          vps1-hub: 172.16.102.1/30
+          vps3-edge-b: 172.16.102.2/30
+
+  vrf-tenant-b:
+    table: 200
+    unreachable_default_metric: 4278198272
+    overlapping_hub_subnet: 10.10.0.0/24
+    edge_a_subnet: 10.10.1.0/24
+    edge_b_subnet: 10.10.2.0/24
+    xfrm_interfaces:
+      xfrm-b-1:
+        if_id: 201
+        mtu: 1400
+        endpoints:
+          vps1-hub: 172.16.201.1/30
+          vps2-edge-a: 172.16.201.2/30
+      xfrm-b-2:
+        if_id: 202
+        mtu: 1400
+        endpoints:
+          vps1-hub: 172.16.202.1/30
+          vps3-edge-b: 172.16.202.2/30
+
+bfd:
+  profile: wan-300ms
+  receive_ms: 300
+  transmit_ms: 300
+  detect_multiplier: 3
+  udp_ports:
+    - 3784
+    - 3785

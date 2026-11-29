@@ -56,10 +56,6 @@ for dirpath, _, filenames in os.walk(root):
         if name.endswith(exts):
             targets.append(os.path.join(dirpath, name))
 
-hook = os.path.join(root, ".git", "hooks", "commit-msg")
-if os.path.isfile(hook):
-    targets.append(hook)
-
 crlf = []
 for path in sorted(targets):
     with open(path, "rb") as fh:

@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install static linters, FRR, and nftables
         run: |
@@ -82,7 +82,7 @@ jobs:
     needs: static-checks
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install FRR, strongSwan, and netns tools
         run: |
@@ -143,7 +143,11 @@ jobs:
             /etc/systemd/system/strongswan.service.d/hardening.conf
           sudo systemctl daemon-reload
           sudo systemctl restart strongswan.service
-          sudo systemctl restart frr.service
+          sudo systemctl restart frr.service || {
+            sudo systemctl status frr.service --no-pager || true
+            sudo journalctl -xeu frr.service --no-pager -n 40 || true
+            exit 1
+          }
           sudo systemctl is-active --quiet strongswan.service
           sudo systemctl is-active --quiet frr.service
           sudo /usr/lib/frr/frr-reload.py --test \

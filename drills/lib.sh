@@ -173,9 +173,11 @@ charon {
     }
   }
   filelog {
-    ${run_dir}/charon.log {
+    drill_log {
+      path = ${run_dir}/charon.log
       time_format = %b %e %T
       default = 1
+      flush_line = yes
     }
   }
 }

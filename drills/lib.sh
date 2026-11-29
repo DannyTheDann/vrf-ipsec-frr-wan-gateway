@@ -144,7 +144,7 @@ create_xfrm_ns() {
   local cidr="$6"
   local mtu="${7:-1400}"
 
-  ip netns exec "$ns" ip link add "$dev" type xfrm dev "$underlay_dev" if_id "$if_id" mtu "$mtu"
+  ip netns exec "$ns" ip link add "$dev" mtu "$mtu" type xfrm dev "$underlay_dev" if_id "$if_id"
   ip netns exec "$ns" ip link set "$dev" mtu "$mtu"
   ip netns exec "$ns" ip link set "$dev" master "$vrf"
   ip netns exec "$ns" ip addr replace "$cidr" dev "$dev"

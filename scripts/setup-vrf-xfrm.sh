@@ -77,7 +77,7 @@ ensure_xfrm_in_vrf() {
   local cidr="$4"
 
   if ! ip link show "$dev" >/dev/null 2>&1; then
-    ip link add "$dev" type xfrm dev "$WAN_DEV" if_id "$if_id" mtu 1400
+    ip link add "$dev" mtu 1400 type xfrm dev "$WAN_DEV" if_id "$if_id"
   fi
   ip link set "$dev" mtu 1400
   ip link set "$dev" master "$vrf_name"

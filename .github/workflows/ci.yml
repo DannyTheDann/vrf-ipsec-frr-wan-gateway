@@ -151,7 +151,7 @@ jobs:
           sudo systemctl is-active --quiet strongswan.service
           sudo systemctl is-active --quiet frr.service
           sudo /usr/lib/frr/frr-reload.py --test \
-            --input configs/frr/vps1-hub.conf
+            configs/frr/vps1-hub.conf
           sudo systemctl stop frr.service strongswan.service
 
       - name: Run isolated ip netns VRF and IPsec drills

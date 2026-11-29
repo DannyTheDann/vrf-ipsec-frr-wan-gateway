@@ -125,9 +125,9 @@ cmd_check() {
     local host_conf="${REPO_ROOT}/configs/frr/${short_host}.conf"
     if [[ -f $host_conf ]]; then
       if [[ $EUID -eq 0 ]]; then
-        /usr/lib/frr/frr-reload.py --test --input "$host_conf"
+        /usr/lib/frr/frr-reload.py --test "$host_conf"
       elif sudo -n true 2>/dev/null; then
-        sudo /usr/lib/frr/frr-reload.py --test --input "$host_conf"
+        sudo /usr/lib/frr/frr-reload.py --test "$host_conf"
       fi
     fi
   else

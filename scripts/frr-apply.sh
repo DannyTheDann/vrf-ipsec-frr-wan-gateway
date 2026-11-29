@@ -39,13 +39,13 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 vtysh --dryrun -f "$CANDIDATE"
-/usr/lib/frr/frr-reload.py --test --input "$CANDIDATE"
+/usr/lib/frr/frr-reload.py --test "$CANDIDATE"
 
 if [[ -f $TARGET && "$(readlink -f "$CANDIDATE")" != "$(readlink -f "$TARGET")" ]]; then
   cp -a "$TARGET" "${TARGET}.pre-apply.bak"
 fi
 install -m 0640 -o frr -g frr "$CANDIDATE" "$TARGET"
 
-/usr/lib/frr/frr-reload.py --reload --input "$TARGET"
+/usr/lib/frr/frr-reload.py --reload "$TARGET"
 vtysh -c "show bgp vrf all summary"
 vtysh -c "show bfd peers"

@@ -93,8 +93,8 @@ start_charon_ns "$NS_HUB" "$SWAN_HUB"
 start_charon_ns "$NS_EDGE" "$SWAN_EDGE"
 
 EDGE_URI="unix:///run/ipsec-ns/${NS_EDGE}/charon.vici"
-swanctl --uri "$EDGE_URI" --initiate --child net-pri
-swanctl --uri "$EDGE_URI" --initiate --child net-bak
+swanctl --initiate --uri "$EDGE_URI" --child net-pri
+swanctl --initiate --uri "$EDGE_URI" --child net-bak
 
 FRR_HUB="${WORK_DIR}/frr-hub.conf"
 FRR_EDGE="${WORK_DIR}/frr-edge.conf"

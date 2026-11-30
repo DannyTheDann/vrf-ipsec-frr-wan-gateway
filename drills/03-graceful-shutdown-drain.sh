@@ -104,8 +104,8 @@ start_charon_ns "$NS_HUB2" "$SWAN_H2"
 start_charon_ns "$NS_EDGE" "$SWAN_EDGE"
 
 EDGE_URI="unix:///run/ipsec-ns/${NS_EDGE}/charon.vici"
-swanctl --uri "$EDGE_URI" --initiate --child net-1
-swanctl --uri "$EDGE_URI" --initiate --child net-2
+swanctl --initiate --uri "$EDGE_URI" --child net-1
+swanctl --initiate --uri "$EDGE_URI" --child net-2
 
 FRR_H1="${WORK_DIR}/frr-h1.conf"
 FRR_H2="${WORK_DIR}/frr-h2.conf"

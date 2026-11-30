@@ -165,10 +165,16 @@ start_charon_ns() {
 
   cat <<EOF >"${etc_dir}/strongswan.conf"
 charon {
+  load_modular = yes
   install_routes = 0
   install_virtual_ip = no
   plugins {
+    include /etc/strongswan.d/charon/*.conf
+    bypass-lan {
+      load = no
+    }
     vici {
+      load = yes
       socket = ${vici_uri}
     }
   }
@@ -190,8 +196,8 @@ EOF
   TRACKED_PIDS+=("$pid")
 
   for _ in $(seq 1 30); do
-    if swanctl --uri "$vici_uri" --stats >/dev/null 2>&1; then
-      swanctl --uri "$vici_uri" --load-all --file "$swanctl_conf"
+    if swanctl --stats --uri "$vici_uri" >/dev/null 2>&1; then
+      swanctl --load-all --uri "$vici_uri" --file "$swanctl_conf"
       return 0
     fi
     sleep 0.3
@@ -277,7 +283,7 @@ print_diagnostic_views() {
 
   echo "--- [View 2: IPsec / XFRM ($ns)] ---"
   if [[ -S "/run/ipsec-ns/${ns}/charon.vici" ]]; then
-    swanctl --uri "$vici_uri" --list-sas || true
+    swanctl --list-sas --uri "$vici_uri" || true
   fi
   ip netns exec "$ns" ip -s xfrm state || true
   ip netns exec "$ns" cat /proc/net/xfrm_stat || true

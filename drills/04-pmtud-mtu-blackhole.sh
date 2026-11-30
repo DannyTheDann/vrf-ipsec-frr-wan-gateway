@@ -73,7 +73,7 @@ EOF
 
 start_charon_ns "$NS_HUB" "$SWAN_HUB"
 start_charon_ns "$NS_EDGE" "$SWAN_EDGE"
-swanctl --uri "unix:///run/ipsec-ns/${NS_EDGE}/charon.vici" --initiate --child net-mtu
+swanctl --initiate --uri "unix:///run/ipsec-ns/${NS_EDGE}/charon.vici" --child net-mtu
 
 # Broken phase: drop ICMP frag-needed on transit and disable TCP MTU probing.
 ip netns exec "$NS_HUB" sysctl -w net.ipv4.tcp_mtu_probing=0 >/dev/null

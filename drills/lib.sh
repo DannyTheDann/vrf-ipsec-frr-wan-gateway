@@ -11,6 +11,7 @@ FRR_NS_LIST=()
 IPSEC_NS_LIST=()
 
 cleanup_drill() {
+  restore_strongswan_apparmor
   local pid ns pidfile
 
   for pid in "${TRACKED_PIDS[@]:-}"; do
@@ -152,6 +153,37 @@ create_xfrm_ns() {
   ip netns exec "$ns" sysctl -w "net.ipv4.conf.${dev}.rp_filter=0" >/dev/null
 }
 
+APPARMOR_RESTORE_PROFILES=()
+
+relax_strongswan_apparmor() {
+  local profile_bin rel_path profile_name profile_file
+  [[ -r /sys/kernel/security/apparmor/profiles ]] || return 0
+  command -v apparmor_parser >/dev/null 2>&1 || return 0
+
+  for profile_bin in /usr/sbin/swanctl /usr/sbin/charon-systemd; do
+    rel_path="${profile_bin#/}"
+    profile_name="${rel_path//\//.}"
+    profile_file="/etc/apparmor.d/${profile_name}"
+    if [[ -f $profile_file ]] &&
+      { grep -qxF "${profile_bin} (enforce)" /sys/kernel/security/apparmor/profiles ||
+        grep -qxF "${profile_name} (enforce)" /sys/kernel/security/apparmor/profiles; }; then
+      apparmor_parser -r -C -K "$profile_file"
+      APPARMOR_RESTORE_PROFILES+=("$profile_file")
+    fi
+  done
+}
+
+restore_strongswan_apparmor() {
+  local profile_file
+  ((${#APPARMOR_RESTORE_PROFILES[@]} > 0)) || return 0
+  command -v apparmor_parser >/dev/null 2>&1 || return 0
+
+  for profile_file in "${APPARMOR_RESTORE_PROFILES[@]}"; do
+    apparmor_parser -r -K "$profile_file" >/dev/null 2>&1 || true
+  done
+  APPARMOR_RESTORE_PROFILES=()
+}
+
 start_charon_ns() {
   local ns="$1"
   local swanctl_conf="$2"
@@ -161,6 +193,7 @@ start_charon_ns() {
   local pid
 
   IPSEC_NS_LIST+=("$ns")
+  relax_strongswan_apparmor
   install -d -m 0755 "$etc_dir" "$run_dir"
 
   cat <<EOF >"${etc_dir}/strongswan.conf"
@@ -173,6 +206,9 @@ charon {
     bypass-lan {
       load = no
     }
+    resolve {
+      load = no
+    }
     vici {
       load = yes
       socket = ${vici_uri}
@@ -183,8 +219,14 @@ charon {
       path = ${run_dir}/charon.log
       time_format = %b %e %T
       default = 1
+      cfg = 2
       flush_line = yes
     }
+  }
+}
+charon-systemd {
+  journal {
+    default = -1
   }
 }
 EOF
@@ -197,13 +239,18 @@ EOF
 
   for _ in $(seq 1 30); do
     if swanctl --stats --uri "$vici_uri" >/dev/null 2>&1; then
-      swanctl --load-all --uri "$vici_uri" --file "$swanctl_conf"
+      swanctl --load-all --noprompt --uri "$vici_uri" --file "$swanctl_conf"
       return 0
     fi
     sleep 0.3
   done
 
-  echo "charon-systemd failed to start in $ns" >&2
+  echo "charon-systemd failed to start in $ns (uri=${vici_uri})" >&2
+  ls -la "$run_dir" >&2 || true
+  swanctl --stats --uri "$vici_uri" >&2 || true
+  if [[ -r /sys/kernel/security/apparmor/profiles ]]; then
+    grep -E 'swanctl|charon-systemd' /sys/kernel/security/apparmor/profiles >&2 || true
+  fi
   cat "${run_dir}/charon.log" >&2 || true
   return 1
 }
@@ -215,13 +262,20 @@ start_frr_ns() {
   local run_dir="/var/run/frr/${ns}"
 
   FRR_NS_LIST+=("$ns")
-  install -d -o frr -g frr -m 0750 "$etc_dir" "$run_dir"
+  install -d -o frr -g frr -m 0750 "$etc_dir"
+  install -d -o frr -g frr -m 0755 "$run_dir"
   install -m 0640 -o frr -g frr "${REPO_ROOT}/configs/frr/daemons" "${etc_dir}/daemons"
   install -m 0640 -o frr -g frr "$conf" "${etc_dir}/frr.conf"
-  : >"${etc_dir}/vtysh.conf"
+  printf 'service integrated-vtysh-config\n' >"${etc_dir}/vtysh.conf"
   chown frr:frr "${etc_dir}/vtysh.conf"
 
+  if [[ -x /usr/lib/frr/mgmtd ]]; then
+    ip netns exec "$ns" /usr/lib/frr/mgmtd -d -N "$ns" -A 127.0.0.1
+  fi
   ip netns exec "$ns" /usr/lib/frr/zebra -d -N "$ns" -A 127.0.0.1
+  if [[ -x /usr/lib/frr/staticd ]]; then
+    ip netns exec "$ns" /usr/lib/frr/staticd -d -N "$ns" -A 127.0.0.1
+  fi
   ip netns exec "$ns" /usr/lib/frr/bfdd -d -N "$ns" -A 127.0.0.1
   ip netns exec "$ns" /usr/lib/frr/bgpd -d -N "$ns" -A 127.0.0.1
 

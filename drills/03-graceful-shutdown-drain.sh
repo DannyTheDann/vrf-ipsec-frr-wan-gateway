@@ -46,12 +46,30 @@ connections {
     remote_addrs = 192.0.2.2
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = hub1-a }
-    remote { auth = psk; id = edge-a1 }
-    children { net-1 { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = hub1-a
+    }
+    remote {
+      auth = psk
+      id = edge-a1
+    }
+    children {
+      net-1 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
-secrets { ike-1 { id-h = hub1-a; id-e = edge-a1; secret = "drill-gs-1" } }
+secrets {
+  ike-1 {
+    id-h = hub1-a
+    id-e = edge-a1
+    secret = "drill-gs-1"
+  }
+}
 EOF
 
 cat <<'EOF' >"$SWAN_H2"
@@ -62,12 +80,30 @@ connections {
     remote_addrs = 192.0.2.6
     if_id_in = 102
     if_id_out = 102
-    local { auth = psk; id = hub2-a }
-    remote { auth = psk; id = edge-a2 }
-    children { net-2 { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = hub2-a
+    }
+    remote {
+      auth = psk
+      id = edge-a2
+    }
+    children {
+      net-2 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
-secrets { ike-2 { id-h = hub2-a; id-e = edge-a2; secret = "drill-gs-2" } }
+secrets {
+  ike-2 {
+    id-h = hub2-a
+    id-e = edge-a2
+    secret = "drill-gs-2"
+  }
+}
 EOF
 
 cat <<'EOF' >"$SWAN_EDGE"
@@ -78,9 +114,21 @@ connections {
     remote_addrs = 192.0.2.1
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = edge-a1 }
-    remote { auth = psk; id = hub1-a }
-    children { net-1 { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = edge-a1
+    }
+    remote {
+      auth = psk
+      id = hub1-a
+    }
+    children {
+      net-1 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
   bak {
     version = 2
@@ -88,14 +136,34 @@ connections {
     remote_addrs = 192.0.2.5
     if_id_in = 102
     if_id_out = 102
-    local { auth = psk; id = edge-a2 }
-    remote { auth = psk; id = hub2-a }
-    children { net-2 { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = edge-a2
+    }
+    remote {
+      auth = psk
+      id = hub2-a
+    }
+    children {
+      net-2 {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
 secrets {
-  ike-1 { id-h = hub1-a; id-e = edge-a1; secret = "drill-gs-1" }
-  ike-2 { id-h = hub2-a; id-e = edge-a2; secret = "drill-gs-2" }
+  ike-1 {
+    id-h = hub1-a
+    id-e = edge-a1
+    secret = "drill-gs-1"
+  }
+  ike-2 {
+    id-h = hub2-a
+    id-e = edge-a2
+    secret = "drill-gs-2"
+  }
 }
 EOF
 

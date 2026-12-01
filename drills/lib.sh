@@ -23,11 +23,21 @@ cleanup_drill() {
 
   for ns in "${FRR_NS_LIST[@]:-}"; do
     if [[ -d "/var/run/frr/${ns}" ]]; then
-      for pidfile in "/var/run/frr/${ns}"/*.pid; do
+      for daemon in mgmtd staticd zebra bfdd bgpd; do
+        pidfile="/var/run/frr/${ns}/${daemon}.pid"
         if [[ -f $pidfile ]]; then
           pid="$(cat "$pidfile" 2>/dev/null || true)"
           if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid" 2>/dev/null || true
+          fi
+        fi
+      done
+      sleep 0.2
+      for pidfile in "/var/run/frr/${ns}"/*.pid; do
+        if [[ -f $pidfile ]]; then
+          pid="$(cat "$pidfile" 2>/dev/null || true)"
+          if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
+            kill -9 "$pid" 2>/dev/null || true
           fi
         fi
       done
@@ -260,6 +270,8 @@ start_frr_ns() {
   local conf="$2"
   local etc_dir="/etc/frr/${ns}"
   local run_dir="/var/run/frr/${ns}"
+  local -a expected_vty=("zebra.vty" "bfdd.vty" "bgpd.vty")
+  local sock all_ready
 
   FRR_NS_LIST+=("$ns")
   install -d -o frr -g frr -m 0750 "$etc_dir"
@@ -271,16 +283,26 @@ start_frr_ns() {
 
   if [[ -x /usr/lib/frr/mgmtd ]]; then
     ip netns exec "$ns" /usr/lib/frr/mgmtd -d -N "$ns" -A 127.0.0.1
+    expected_vty+=("mgmtd.vty")
   fi
   ip netns exec "$ns" /usr/lib/frr/zebra -d -N "$ns" -A 127.0.0.1
   if [[ -x /usr/lib/frr/staticd ]]; then
     ip netns exec "$ns" /usr/lib/frr/staticd -d -N "$ns" -A 127.0.0.1
+    expected_vty+=("staticd.vty")
   fi
   ip netns exec "$ns" /usr/lib/frr/bfdd -d -N "$ns" -A 127.0.0.1
   ip netns exec "$ns" /usr/lib/frr/bgpd -d -N "$ns" -A 127.0.0.1
 
-  for _ in $(seq 1 30); do
-    if ip netns exec "$ns" vtysh -N "$ns" -c "show version" >/dev/null 2>&1; then
+  for _ in $(seq 1 40); do
+    all_ready=1
+    for sock in "${expected_vty[@]}"; do
+      if [[ ! -S "${run_dir}/${sock}" ]]; then
+        all_ready=0
+        break
+      fi
+    done
+    if [[ $all_ready -eq 1 ]] &&
+      ip netns exec "$ns" vtysh -N "$ns" -c "show version" >/dev/null 2>&1; then
       ip netns exec "$ns" vtysh -N "$ns" -b
       return 0
     fi
@@ -288,6 +310,7 @@ start_frr_ns() {
   done
 
   echo "FRR daemons failed to start in pathspace $ns" >&2
+  ls -la "$run_dir" >&2 || true
   return 1
 }
 

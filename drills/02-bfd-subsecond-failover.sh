@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Drill 02: Sever primary XFRM path silently via nftables while keeping 180s BGP hold timer;
-# verify BFD (300ms x 3) tears down primary BGP and converges to backup XFRM in <2s.
+# verify BFD (300ms x 3) tears down primary BGP and converges to backup XFRM in <2.5s.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=drills/lib.sh
@@ -39,9 +39,21 @@ connections {
     remote_addrs = 192.0.2.2
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = hub-pri }
-    remote { auth = psk; id = edge-pri }
-    children { net-pri { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = hub-pri
+    }
+    remote {
+      auth = psk
+      id = edge-pri
+    }
+    children {
+      net-pri {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
   bak {
     version = 2
@@ -49,14 +61,34 @@ connections {
     remote_addrs = 192.0.2.6
     if_id_in = 102
     if_id_out = 102
-    local { auth = psk; id = hub-bak }
-    remote { auth = psk; id = edge-bak }
-    children { net-bak { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = hub-bak
+    }
+    remote {
+      auth = psk
+      id = edge-bak
+    }
+    children {
+      net-bak {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
 secrets {
-  ike-pri { id-h = hub-pri; id-e = edge-pri; secret = "drill-bfd-pri" }
-  ike-bak { id-h = hub-bak; id-e = edge-bak; secret = "drill-bfd-bak" }
+  ike-pri {
+    id-h = hub-pri
+    id-e = edge-pri
+    secret = "drill-bfd-pri"
+  }
+  ike-bak {
+    id-h = hub-bak
+    id-e = edge-bak
+    secret = "drill-bfd-bak"
+  }
 }
 EOF
 
@@ -68,9 +100,21 @@ connections {
     remote_addrs = 192.0.2.1
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = edge-pri }
-    remote { auth = psk; id = hub-pri }
-    children { net-pri { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = edge-pri
+    }
+    remote {
+      auth = psk
+      id = hub-pri
+    }
+    children {
+      net-pri {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
   bak {
     version = 2
@@ -78,14 +122,34 @@ connections {
     remote_addrs = 192.0.2.5
     if_id_in = 102
     if_id_out = 102
-    local { auth = psk; id = edge-bak }
-    remote { auth = psk; id = hub-bak }
-    children { net-bak { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = edge-bak
+    }
+    remote {
+      auth = psk
+      id = hub-bak
+    }
+    children {
+      net-bak {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
 secrets {
-  ike-pri { id-h = hub-pri; id-e = edge-pri; secret = "drill-bfd-pri" }
-  ike-bak { id-h = hub-bak; id-e = edge-bak; secret = "drill-bfd-bak" }
+  ike-pri {
+    id-h = hub-pri
+    id-e = edge-pri
+    secret = "drill-bfd-pri"
+  }
+  ike-bak {
+    id-h = hub-bak
+    id-e = edge-bak
+    secret = "drill-bfd-bak"
+  }
 }
 EOF
 
@@ -173,6 +237,7 @@ wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.101.1"
 wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.102.1"
 wait_frr_bfd_up "$NS_EDGE" "172.16.101.1"
 wait_frr_bfd_up "$NS_EDGE" "172.16.102.1"
+ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bfd peers" | grep -q "Status: up"
 
 ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-1"
 
@@ -213,10 +278,11 @@ if [[ $converged -ne 1 ]]; then
 fi
 
 if [[ $elapsed_ms -ge 2500 ]]; then
-  echo "FAIL: failover took ${elapsed_ms}ms (expected subsecond BFD < 2500ms vs 180s BGP hold)" >&2
+  echo "FAIL: failover took ${elapsed_ms}ms (expected < 2500ms vs 180s BGP hold)" >&2
   exit 1
 fi
 
+ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bfd peer 172.16.101.1" | grep -q "Status: down"
 ip netns exec "$NS_EDGE" ip vrf exec vrf-tenant-a ping -c 2 -W 1 -I 10.10.1.1 10.10.0.1 >/dev/null
 echo "PASS: BFD failover shifted primary xfrm-a-1 -> xfrm-a-2 in ${elapsed_ms}ms (BGP hold 180s)"
 print_diagnostic_views "$NS_EDGE"

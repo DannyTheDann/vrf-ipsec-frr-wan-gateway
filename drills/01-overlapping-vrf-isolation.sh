@@ -43,8 +43,14 @@ connections {
     remote_addrs = 192.0.2.2
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = hub-tenant-a }
-    remote { auth = psk; id = edge-tenant-a }
+    local {
+      auth = psk
+      id = hub-tenant-a
+    }
+    remote {
+      auth = psk
+      id = edge-tenant-a
+    }
     children {
       net-a {
         local_ts = 0.0.0.0/0
@@ -59,8 +65,14 @@ connections {
     remote_addrs = 192.0.2.2
     if_id_in = 201
     if_id_out = 201
-    local { auth = psk; id = hub-tenant-b }
-    remote { auth = psk; id = edge-tenant-b }
+    local {
+      auth = psk
+      id = hub-tenant-b
+    }
+    remote {
+      auth = psk
+      id = edge-tenant-b
+    }
     children {
       net-b {
         local_ts = 0.0.0.0/0
@@ -71,8 +83,16 @@ connections {
   }
 }
 secrets {
-  ike-a { id-h = hub-tenant-a; id-e = edge-tenant-a; secret = "drill-psk-tenant-a" }
-  ike-b { id-h = hub-tenant-b; id-e = edge-tenant-b; secret = "drill-psk-tenant-b" }
+  ike-a {
+    id-h = hub-tenant-a
+    id-e = edge-tenant-a
+    secret = "drill-psk-tenant-a"
+  }
+  ike-b {
+    id-h = hub-tenant-b
+    id-e = edge-tenant-b
+    secret = "drill-psk-tenant-b"
+  }
 }
 EOF
 
@@ -84,8 +104,14 @@ connections {
     remote_addrs = 192.0.2.1
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = edge-tenant-a }
-    remote { auth = psk; id = hub-tenant-a }
+    local {
+      auth = psk
+      id = edge-tenant-a
+    }
+    remote {
+      auth = psk
+      id = hub-tenant-a
+    }
     children {
       net-a {
         local_ts = 0.0.0.0/0
@@ -100,8 +126,14 @@ connections {
     remote_addrs = 192.0.2.1
     if_id_in = 201
     if_id_out = 201
-    local { auth = psk; id = edge-tenant-b }
-    remote { auth = psk; id = hub-tenant-b }
+    local {
+      auth = psk
+      id = edge-tenant-b
+    }
+    remote {
+      auth = psk
+      id = hub-tenant-b
+    }
     children {
       net-b {
         local_ts = 0.0.0.0/0
@@ -112,8 +144,16 @@ connections {
   }
 }
 secrets {
-  ike-a { id-h = hub-tenant-a; id-e = edge-tenant-a; secret = "drill-psk-tenant-a" }
-  ike-b { id-h = hub-tenant-b; id-e = edge-tenant-b; secret = "drill-psk-tenant-b" }
+  ike-a {
+    id-h = hub-tenant-a
+    id-e = edge-tenant-a
+    secret = "drill-psk-tenant-a"
+  }
+  ike-b {
+    id-h = hub-tenant-b
+    id-e = edge-tenant-b
+    secret = "drill-psk-tenant-b"
+  }
 }
 EOF
 

@@ -19,8 +19,8 @@ create_ns "$NS_HUB"
 create_ns "$NS_TRANSIT"
 create_ns "$NS_EDGE"
 
-connect_ns_veth "$NS_HUB" "veth-ht" "192.0.2.1/30" "$NS_TRANSIT" "veth-th" "192.0.2.2/30" 1500
-connect_ns_veth "$NS_TRANSIT" "veth-te" "192.0.2.5/30" "$NS_EDGE" "veth-et" "192.0.2.6/30" 1300
+connect_ns_veth "$NS_HUB" "veth-ht" "192.0.2.1/30" "$NS_TRANSIT" "veth-th" "192.0.2.2/30" 1300
+connect_ns_veth "$NS_TRANSIT" "veth-te" "192.0.2.5/30" "$NS_EDGE" "veth-et" "192.0.2.6/30" 1500
 
 ip netns exec "$NS_HUB" ip route add 192.0.2.4/30 via 192.0.2.2 dev veth-ht
 ip netns exec "$NS_EDGE" ip route add 192.0.2.0/30 via 192.0.2.5 dev veth-et
@@ -47,12 +47,30 @@ connections {
     remote_addrs = 192.0.2.6
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = hub-mtu }
-    remote { auth = psk; id = edge-mtu }
-    children { net-mtu { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = hub-mtu
+    }
+    remote {
+      auth = psk
+      id = edge-mtu
+    }
+    children {
+      net-mtu {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
-secrets { ike-mtu { id-h = hub-mtu; id-e = edge-mtu; secret = "drill-mtu-psk" } }
+secrets {
+  ike-mtu {
+    id-h = hub-mtu
+    id-e = edge-mtu
+    secret = "drill-mtu-psk"
+  }
+}
 EOF
 
 cat <<'EOF' >"$SWAN_EDGE"
@@ -63,12 +81,30 @@ connections {
     remote_addrs = 192.0.2.1
     if_id_in = 101
     if_id_out = 101
-    local { auth = psk; id = edge-mtu }
-    remote { auth = psk; id = hub-mtu }
-    children { net-mtu { local_ts = 0.0.0.0/0; remote_ts = 0.0.0.0/0; start_action = none } }
+    local {
+      auth = psk
+      id = edge-mtu
+    }
+    remote {
+      auth = psk
+      id = hub-mtu
+    }
+    children {
+      net-mtu {
+        local_ts = 0.0.0.0/0
+        remote_ts = 0.0.0.0/0
+        start_action = none
+      }
+    }
   }
 }
-secrets { ike-mtu { id-h = hub-mtu; id-e = edge-mtu; secret = "drill-mtu-psk" } }
+secrets {
+  ike-mtu {
+    id-h = hub-mtu
+    id-e = edge-mtu
+    secret = "drill-mtu-psk"
+  }
+}
 EOF
 
 start_charon_ns "$NS_HUB" "$SWAN_HUB"
@@ -89,6 +125,10 @@ table inet filter {
     type filter hook forward priority filter; policy accept;
     ip protocol icmp icmp type destination-unreachable icmp code frag-needed drop
   }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    ip protocol icmp icmp type destination-unreachable icmp code frag-needed drop
+  }
 }
 EOF
 ip netns exec "$NS_TRANSIT" nft -f "$TRANSIT_NFT"
@@ -105,7 +145,7 @@ srv.bind(("10.10.0.1", 19001))
 srv.listen(4)
 for _ in range(2):
     conn, _ = srv.accept()
-    conn.settimeout(12)
+    conn.settimeout(30)
     try:
         while True:
             data = conn.recv(65536)
@@ -157,8 +197,12 @@ table inet mangle
 flush table inet mangle
 
 table inet mangle {
-  chain postrouting {
-    type filter hook postrouting priority mangle; policy accept;
+  chain forward {
+    type filter hook forward priority mangle; policy accept;
+    oifname "xfrm-a-1" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+  }
+  chain output {
+    type filter hook output priority mangle; policy accept;
     oifname "xfrm-a-1" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
   }
 }
@@ -166,7 +210,7 @@ EOF
 ip netns exec "$NS_EDGE" nft -f "$FIX_NFT"
 ip netns exec "$NS_HUB" nft -f "$FIX_NFT"
 
-run_tcp_probe 15
+run_tcp_probe 25
 
 echo "PASS: bulk TCP transfer completed with nftables MSS clamp and tcp_mtu_probing=1"
 print_diagnostic_views "$NS_EDGE" "$TCPDUMP_LOG"

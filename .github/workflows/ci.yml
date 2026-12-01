@@ -93,6 +93,7 @@ jobs:
             curl \
             gnupg \
             iproute2 \
+            jq \
             nftables \
             python3 \
             strongswan-swanctl \

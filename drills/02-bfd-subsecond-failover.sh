@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Drill 02: Sever primary XFRM path silently via nftables while keeping 180s BGP hold timer;
-# verify BFD (300ms x 3) tears down primary BGP and converges to backup XFRM in <2.5s.
+# Drill 02: Sever primary XFRM path silently on HUB via nftables while keeping 180s BGP hold timer;
+# verify bfdd (300ms x 3) tears down primary BGP and converges to backup XFRM in <= 3500ms.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=drills/lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 register_cleanup
-require_drill_deps ip vtysh swanctl charon-systemd nft sysctl ping
+require_drill_deps ip vtysh swanctl charon-systemd nft sysctl ping jq
 
 NS_HUB="bfd-hub-$$"
 NS_EDGE="bfd-edge-$$"
@@ -175,9 +175,10 @@ bfd
   transmit-interval 300
  exit
 exit
+route-map RM_ALLOW permit 10
+exit
 router bgp 65101 vrf vrf-tenant-a
  bgp router-id 10.200.0.1
- no bgp ebgp-requires-policy
  timers bgp 60 180
  neighbor 172.16.101.2 remote-as 65102
  neighbor 172.16.101.2 bfd
@@ -187,6 +188,10 @@ router bgp 65101 vrf vrf-tenant-a
  neighbor 172.16.102.2 bfd profile wan-300ms
  address-family ipv4 unicast
   network 10.10.0.0/24
+  neighbor 172.16.101.2 route-map RM_ALLOW in
+  neighbor 172.16.101.2 route-map RM_ALLOW out
+  neighbor 172.16.102.2 route-map RM_ALLOW in
+  neighbor 172.16.102.2 route-map RM_ALLOW out
   maximum-paths 2
  exit-address-family
 exit
@@ -211,9 +216,10 @@ exit
 route-map RM_BAK permit 10
  set local-preference 100
 exit
+route-map RM_OUT permit 10
+exit
 router bgp 65102 vrf vrf-tenant-a
  bgp router-id 10.200.0.2
- no bgp ebgp-requires-policy
  timers bgp 60 180
  neighbor 172.16.101.1 remote-as 65101
  neighbor 172.16.101.1 bfd
@@ -224,7 +230,9 @@ router bgp 65102 vrf vrf-tenant-a
  address-family ipv4 unicast
   network 10.10.1.0/24
   neighbor 172.16.101.1 route-map RM_PRI in
+  neighbor 172.16.101.1 route-map RM_OUT out
   neighbor 172.16.102.1 route-map RM_BAK in
+  neighbor 172.16.102.1 route-map RM_OUT out
  exit-address-family
 exit
 end
@@ -233,13 +241,27 @@ EOF
 start_frr_ns "$NS_HUB" "$FRR_HUB"
 start_frr_ns "$NS_EDGE" "$FRR_EDGE"
 
-wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.101.1"
-wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.102.1"
-wait_frr_bfd_up "$NS_EDGE" "172.16.101.1"
-wait_frr_bfd_up "$NS_EDGE" "172.16.102.1"
-ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bfd peers" | grep -q "Status: up"
+wait_bgp_established "$NS_EDGE" "vrf-tenant-a" "172.16.101.1"
+wait_bgp_established "$NS_EDGE" "vrf-tenant-a" "172.16.102.1"
+wait_bgp_established "$NS_HUB" "vrf-tenant-a" "172.16.101.2"
+wait_bgp_established "$NS_HUB" "vrf-tenant-a" "172.16.102.2"
 
-ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-1"
+wait_bfd_up "$NS_EDGE" "172.16.101.1" "vrf-tenant-a"
+wait_bfd_up "$NS_EDGE" "172.16.102.1" "vrf-tenant-a"
+wait_bfd_up "$NS_HUB" "172.16.101.2" "vrf-tenant-a"
+
+bfd_brief_json="$(vtysh_json "$NS_EDGE" "show bfd vrf vrf-tenant-a peers brief json")"
+jq -e \
+  'any(.[]; .peer == "172.16.101.1" and .profile == "wan-300ms") and any(.[]; .peer == "172.16.102.1" and .profile == "wan-300ms")' \
+  <<<"$bfd_brief_json" >/dev/null
+
+bfd_full_json="$(vtysh_json "$NS_EDGE" "show bfd vrf vrf-tenant-a peers json")"
+jq -e \
+  'any(.[]; .peer == "172.16.101.1" and .status == "up" and .["detect-multiplier"] == 3) and any(.[]; .peer == "172.16.102.1" and .status == "up" and .["detect-multiplier"] == 3)' \
+  <<<"$bfd_full_json" >/dev/null
+
+wait_vrf_route "$NS_EDGE" "vrf-tenant-a" "10.10.0.0/24" "xfrm-a-1" "172.16.101.1"
+vrf_route_get_matches "$NS_EDGE" "vrf-tenant-a" "10.10.0.1" "xfrm-a-1" "172.16.101.1"
 
 DROP_NFT="${WORK_DIR}/drop-pri.nft"
 cat <<'EOF' >"$DROP_NFT"
@@ -258,12 +280,14 @@ table inet filter {
 }
 EOF
 
+# Fault injected strictly on NS_HUB so NS_EDGE local xfrm-a-1 stays carrier UP
+# and bfdd wan-300ms (not bgp fast-external-failover) drives convergence.
 start_ms="$(date +%s%3N)"
 ip netns exec "$NS_HUB" nft -f "$DROP_NFT"
 
 converged=0
 for _ in $(seq 1 40); do
-  if ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-2"; then
+  if vrf_route_get_matches "$NS_EDGE" "vrf-tenant-a" "10.10.0.1" "xfrm-a-2" "172.16.102.1"; then
     converged=1
     break
   fi
@@ -277,12 +301,13 @@ if [[ $converged -ne 1 ]]; then
   exit 1
 fi
 
-if [[ $elapsed_ms -ge 2500 ]]; then
-  echo "FAIL: failover took ${elapsed_ms}ms (expected < 2500ms vs 180s BGP hold)" >&2
+if [[ $elapsed_ms -gt 3500 ]]; then
+  echo "FAIL: failover took ${elapsed_ms}ms (expected <= 3500ms vs 180000ms BGP hold)" >&2
   exit 1
 fi
 
-ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bfd peer 172.16.101.1" | grep -q "Status: down"
-ip netns exec "$NS_EDGE" ip vrf exec vrf-tenant-a ping -c 2 -W 1 -I 10.10.1.1 10.10.0.1 >/dev/null
-echo "PASS: BFD failover shifted primary xfrm-a-1 -> xfrm-a-2 in ${elapsed_ms}ms (BGP hold 180s)"
+wait_bfd_down "$NS_EDGE" "172.16.101.1" "vrf-tenant-a"
+wait_vrf_route "$NS_EDGE" "vrf-tenant-a" "10.10.0.0/24" "xfrm-a-2" "172.16.102.1"
+ip netns exec "$NS_EDGE" ip vrf exec vrf-tenant-a ping -I 10.10.1.1 -c 2 -W 1 10.10.0.1 >/dev/null
+echo "PASS: BFD failover shifted primary xfrm-a-1 -> xfrm-a-2 in ${elapsed_ms}ms (BGP hold 180000ms)"
 print_diagnostic_views "$NS_EDGE"

@@ -114,6 +114,8 @@ swanctl --initiate --uri "unix:///run/ipsec-ns/${NS_EDGE}/charon.vici" --child n
 # Broken phase: drop ICMP frag-needed on transit and disable TCP MTU probing.
 ip netns exec "$NS_HUB" sysctl -w net.ipv4.tcp_mtu_probing=0 >/dev/null
 ip netns exec "$NS_EDGE" sysctl -w net.ipv4.tcp_mtu_probing=0 >/dev/null
+ip netns exec "$NS_HUB" ip route flush cache
+ip netns exec "$NS_EDGE" ip route flush cache
 
 TRANSIT_NFT="${WORK_DIR}/transit-blackhole.nft"
 cat <<'EOF' >"$TRANSIT_NFT"
@@ -139,21 +141,36 @@ echo "PASS: 64-byte ICMP succeeded across blackholed transit link"
 
 ip netns exec "$NS_HUB" ip vrf exec vrf-tenant-a python3 - <<'PY' &
 import socket
+import threading
+
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("10.10.0.1", 19001))
 srv.listen(4)
-for _ in range(2):
-    conn, _ = srv.accept()
-    conn.settimeout(30)
+
+def handle(conn):
+    conn.settimeout(20)
+    total = 0
     try:
         while True:
             data = conn.recv(65536)
             if not data:
                 break
+            total += len(data)
+        conn.sendall(f"{total}\n".encode())
     except OSError:
         pass
-    conn.close()
+    finally:
+        conn.close()
+
+threads = []
+for _ in range(2):
+    conn, _ = srv.accept()
+    t = threading.Thread(target=handle, args=(conn,), daemon=True)
+    t.start()
+    threads.append(t)
+for t in threads:
+    t.join(timeout=20)
 srv.close()
 PY
 TRACKED_PIDS+=("$!")
@@ -167,10 +184,15 @@ import sys
 
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.settimeout(int(sys.argv[1]))
-s.bind(("10.10.1.1", 0))
-s.connect(("10.10.0.1", 19001))
-s.sendall(b"X" * 65536)
-s.close()
+try:
+    s.bind(("10.10.1.1", 0))
+    s.connect(("10.10.0.1", 19001))
+    s.sendall(b"X" * 65536)
+    s.shutdown(socket.SHUT_WR)
+    reply = s.recv(64)
+    assert reply.strip() == b"65536", f"incomplete byte count: {reply!r}"
+finally:
+    s.close()
 PY
 }
 
@@ -180,16 +202,19 @@ ip netns exec "$NS_EDGE" timeout 4 tcpdump -nn -c 6 -i xfrm-a-1 tcp port 19001 \
 TCPDUMP_PID="$!"
 TRACKED_PIDS+=("$TCPDUMP_PID")
 
-if run_tcp_probe 3; then
+if run_tcp_probe 4; then
   echo "FAIL: bulk TCP transfer completed unexpectedly during PMTUD blackhole" >&2
   exit 1
 fi
 wait "$TCPDUMP_PID" 2>/dev/null || true
 echo "PASS: bulk TCP transfer stalled under PMTUD blackhole"
 
-# Fixed phase: clamp TCP MSS to route MTU in nftables and enable tcp_mtu_probing=1.
+# Remediated phase: clamp TCP MSS to 1180 (< 1198 max over 1300B transit + IPsec NAT-T)
+# in both forward and output chains, enable tcp_mtu_probing=1, and flush route caches.
 ip netns exec "$NS_HUB" sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null
 ip netns exec "$NS_EDGE" sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null
+ip netns exec "$NS_HUB" ip route flush cache
+ip netns exec "$NS_EDGE" ip route flush cache
 
 FIX_NFT="${WORK_DIR}/mss-clamp.nft"
 cat <<'EOF' >"$FIX_NFT"
@@ -199,18 +224,18 @@ flush table inet mangle
 table inet mangle {
   chain forward {
     type filter hook forward priority mangle; policy accept;
-    oifname "xfrm-a-1" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+    tcp flags & (syn | rst) == syn tcp option maxseg size 1181-65535 tcp option maxseg size set 1180
   }
   chain output {
     type filter hook output priority mangle; policy accept;
-    oifname "xfrm-a-1" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+    tcp flags & (syn | rst) == syn tcp option maxseg size 1181-65535 tcp option maxseg size set 1180
   }
 }
 EOF
 ip netns exec "$NS_EDGE" nft -f "$FIX_NFT"
 ip netns exec "$NS_HUB" nft -f "$FIX_NFT"
 
-run_tcp_probe 25
+run_tcp_probe 15
 
-echo "PASS: bulk TCP transfer completed with nftables MSS clamp and tcp_mtu_probing=1"
+echo "PASS: bulk TCP transfer (65536 bytes) completed with nftables MSS clamp (1180) and tcp_mtu_probing=1"
 print_diagnostic_views "$NS_EDGE" "$TCPDUMP_LOG"

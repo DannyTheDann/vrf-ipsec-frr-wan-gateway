@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib.sh"
 
 register_cleanup
-require_drill_deps ip vtysh swanctl charon-systemd nft sysctl ping
+require_drill_deps ip vtysh swanctl charon-systemd nft sysctl ping jq
 
 NS_HUB1="gs-hub1-$$"
 NS_HUB2="gs-hub2-$$"
@@ -184,6 +184,8 @@ frr defaults traditional
 service integrated-vtysh-config
 vrf vrf-tenant-a
 exit-vrf
+route-map RM_IN permit 10
+exit
 route-map RM_OUT permit 10
 exit
 router bgp 65101 vrf vrf-tenant-a
@@ -191,6 +193,8 @@ router bgp 65101 vrf vrf-tenant-a
  neighbor 172.16.101.2 remote-as 65102
  address-family ipv4 unicast
   network 10.10.0.0/24
+  neighbor 172.16.101.2 send-community
+  neighbor 172.16.101.2 route-map RM_IN in
   neighbor 172.16.101.2 route-map RM_OUT out
  exit-address-family
 exit
@@ -202,6 +206,8 @@ frr defaults traditional
 service integrated-vtysh-config
 vrf vrf-tenant-a
 exit-vrf
+route-map RM_IN permit 10
+exit
 route-map RM_OUT permit 10
 exit
 router bgp 65103 vrf vrf-tenant-a
@@ -209,6 +215,8 @@ router bgp 65103 vrf vrf-tenant-a
  neighbor 172.16.102.2 remote-as 65102
  address-family ipv4 unicast
   network 10.10.0.0/24
+  neighbor 172.16.102.2 send-community
+  neighbor 172.16.102.2 route-map RM_IN in
   neighbor 172.16.102.2 route-map RM_OUT out
  exit-address-family
 exit
@@ -220,30 +228,33 @@ frr defaults traditional
 service integrated-vtysh-config
 vrf vrf-tenant-a
 exit-vrf
-bgp community-list standard GRACEFUL_SHUTDOWN permit 65535:0
-route-map RM_PRI_IN permit 10
+bgp community-list standard GRACEFUL_SHUTDOWN permit graceful-shutdown
+route-map RM_PRI_IN permit 5
  match community GRACEFUL_SHUTDOWN
  set local-preference 0
 exit
-route-map RM_PRI_IN permit 20
+route-map RM_PRI_IN permit 10
  set local-preference 200
 exit
-route-map RM_BAK_IN permit 10
+route-map RM_BAK_IN permit 5
  match community GRACEFUL_SHUTDOWN
  set local-preference 0
 exit
-route-map RM_BAK_IN permit 20
+route-map RM_BAK_IN permit 10
  set local-preference 100
+exit
+route-map RM_EDGE_OUT permit 10
 exit
 router bgp 65102 vrf vrf-tenant-a
  bgp router-id 10.200.0.2
- no bgp ebgp-requires-policy
  neighbor 172.16.101.1 remote-as 65101
  neighbor 172.16.102.1 remote-as 65103
  address-family ipv4 unicast
   network 10.10.1.0/24
   neighbor 172.16.101.1 route-map RM_PRI_IN in
+  neighbor 172.16.101.1 route-map RM_EDGE_OUT out
   neighbor 172.16.102.1 route-map RM_BAK_IN in
+  neighbor 172.16.102.1 route-map RM_EDGE_OUT out
  exit-address-family
 exit
 end
@@ -253,16 +264,21 @@ start_frr_ns "$NS_HUB1" "$FRR_H1"
 start_frr_ns "$NS_HUB2" "$FRR_H2"
 start_frr_ns "$NS_EDGE" "$FRR_EDGE"
 
-wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.101.1"
-wait_frr_bgp_up "$NS_EDGE" "vrf-tenant-a" "172.16.102.1"
+wait_bgp_established "$NS_EDGE" "vrf-tenant-a" "172.16.101.1"
+wait_bgp_established "$NS_EDGE" "vrf-tenant-a" "172.16.102.1"
+wait_bgp_established "$NS_HUB1" "vrf-tenant-a" "172.16.101.2"
+wait_bgp_established "$NS_HUB2" "vrf-tenant-a" "172.16.102.2"
 
-for _ in $(seq 1 20); do
-  if ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-1"; then
-    break
-  fi
-  sleep 0.3
-done
-ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-1"
+wait_vrf_route "$NS_HUB1" "vrf-tenant-a" "10.10.1.0/24" "xfrm-a-1" "172.16.101.2"
+wait_vrf_route "$NS_HUB2" "vrf-tenant-a" "10.10.1.0/24" "xfrm-a-2" "172.16.102.2"
+wait_vrf_route "$NS_EDGE" "vrf-tenant-a" "10.10.0.0/24" "xfrm-a-1" "172.16.101.1"
+
+PING_LOG="${WORK_DIR}/drain-ping.log"
+ip netns exec "$NS_EDGE" ip vrf exec vrf-tenant-a \
+  ping -i 0.2 -I 10.10.1.1 10.10.0.1 >"$PING_LOG" 2>&1 &
+PING_PID="$!"
+TRACKED_PIDS+=("$PING_PID")
+sleep 1
 
 ip netns exec "$NS_HUB1" vtysh -N "$NS_HUB1" \
   -c "configure terminal" \
@@ -272,9 +288,17 @@ ip netns exec "$NS_HUB1" vtysh -N "$NS_HUB1" \
 
 shifted=0
 for _ in $(seq 1 30); do
-  bgp_out="$(ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bgp vrf vrf-tenant-a ipv4 unicast 10.10.0.0/24")"
-  if grep -q "graceful-shutdown" <<<"$bgp_out" &&
-    ip netns exec "$NS_EDGE" ip route get 10.10.0.1 vrf vrf-tenant-a | grep -q "dev xfrm-a-2"; then
+  bgp_json="$(vtysh_json "$NS_EDGE" "show bgp vrf vrf-tenant-a ipv4 unicast 10.10.0.0/24 json" || true)"
+  if [[ -n $bgp_json ]] && jq -e '
+    (.paths // []) as $paths |
+    any($paths[]; any(.nexthops[]?; .ip == "172.16.101.1") and
+      ((.localpref // .locPrf) == 0) and
+      (((.community.string // "") | test("graceful-shutdown|gracefulShutdown|65535:0"; "i")) or
+       any(.community.list[]?; . == "graceful-shutdown" or . == "gracefulShutdown" or . == "65535:0"))) and
+    any($paths[]; any(.nexthops[]?; .ip == "172.16.102.1") and
+      ((.bestpath | if type == "object" then .overall else . end) == true))
+  ' <<<"$bgp_json" >/dev/null 2>&1 &&
+    vrf_route_get_matches "$NS_EDGE" "vrf-tenant-a" "10.10.0.1" "xfrm-a-2" "172.16.102.1"; then
     shifted=1
     break
   fi
@@ -282,13 +306,33 @@ for _ in $(seq 1 30); do
 done
 
 if [[ $shifted -ne 1 ]]; then
-  echo "FAIL: graceful-shutdown did not shift traffic to xfrm-a-2" >&2
+  echo "FAIL: graceful-shutdown did not shift bestpath and FIB to xfrm-a-2" >&2
+  vtysh_json "$NS_EDGE" "show bgp vrf vrf-tenant-a ipv4 unicast 10.10.0.0/24 json" >&2 || true
+  kill -INT "$PING_PID" 2>/dev/null || true
+  wait "$PING_PID" 2>/dev/null || true
   exit 1
 fi
 
-ip netns exec "$NS_EDGE" vtysh -N "$NS_EDGE" -c "show bgp vrf vrf-tenant-a neighbors 172.16.101.1" |
-  grep -q "BGP state = Established"
-ip netns exec "$NS_EDGE" ip vrf exec vrf-tenant-a ping -c 2 -W 1 -I 10.10.1.1 10.10.0.1 >/dev/null
+wait_vrf_route "$NS_EDGE" "vrf-tenant-a" "10.10.0.0/24" "xfrm-a-2" "172.16.102.1"
+sleep 1
 
-echo "PASS: bgp graceful-shutdown shifted best path to xfrm-a-2 via local-preference 0 while session stayed Established"
+ip netns exec "$NS_HUB1" vtysh -N "$NS_HUB1" \
+  -c "configure terminal" \
+  -c "router bgp 65101 vrf vrf-tenant-a" \
+  -c "neighbor 172.16.101.2 shutdown" \
+  -c "end"
+sleep 1
+
+kill -INT "$PING_PID" 2>/dev/null || true
+wait "$PING_PID" 2>/dev/null || true
+
+ping_stats="$(grep -E 'packets transmitted' "$PING_LOG" || true)"
+tx_count="$(sed -nE 's/^([0-9]+) packets transmitted.*/\1/p' <<<"$ping_stats")"
+if [[ -z $tx_count || $tx_count -lt 10 ]] || ! grep -q "0% packet loss" <<<"$ping_stats"; then
+  echo "FAIL: drain ping did not meet >=10 tx and 0% loss: $ping_stats" >&2
+  cat "$PING_LOG" >&2 || true
+  exit 1
+fi
+
+echo "PASS: graceful-shutdown drained xfrm-a-1 -> xfrm-a-2 (${ping_stats})"
 print_diagnostic_views "$NS_EDGE"

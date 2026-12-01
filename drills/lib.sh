@@ -314,39 +314,145 @@ start_frr_ns() {
   return 1
 }
 
-wait_frr_bgp_up() {
+vtysh_json() {
+  local ns="$1"
+  local cmd="$2"
+  ip netns exec "$ns" vtysh -N "$ns" -c "$cmd" 2>/dev/null
+}
+
+bfd_peers_json() {
+  local ns="$1"
+  local vrf="${2:-}"
+  if [[ -n $vrf ]]; then
+    vtysh_json "$ns" "show bfd vrf ${vrf} peers json" || true
+  else
+    vtysh_json "$ns" "show bfd peers json" || true
+  fi
+}
+
+wait_bgp_established() {
   local ns="$1"
   local vrf="$2"
-  local neighbor="$3"
+  local peer="$3"
+  local json
 
   for _ in $(seq 1 60); do
-    if ip netns exec "$ns" vtysh -N "$ns" -c "show bgp vrf ${vrf} neighbors ${neighbor}" |
-      grep -q "BGP state = Established"; then
+    json="$(vtysh_json "$ns" "show bgp vrf ${vrf} summary json" || true)"
+    if [[ -n $json ]] && jq -e --arg peer "$peer" \
+      '((.ipv4Unicast.peers // .peers // {})[$peer] // {}) | .state == "Established"' \
+      <<<"$json" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.5
   done
 
-  echo "BGP neighbor $neighbor in $ns ($vrf) failed to reach Established" >&2
-  ip netns exec "$ns" vtysh -N "$ns" -c "show bgp vrf ${vrf} summary" >&2 || true
+  echo "BGP peer $peer in $ns ($vrf) failed to reach Established" >&2
+  vtysh_json "$ns" "show bgp vrf ${vrf} summary" >&2 || true
   return 1
 }
 
-wait_frr_bfd_up() {
+wait_frr_bgp_up() {
+  wait_bgp_established "$@"
+}
+
+wait_bgp_route() {
   local ns="$1"
-  local neighbor="$2"
+  local vrf="$2"
+  local prefix="$3"
+  local json
 
   for _ in $(seq 1 40); do
-    if ip netns exec "$ns" vtysh -N "$ns" -c "show bfd peer ${neighbor}" |
-      grep -q "Status: up"; then
+    json="$(vtysh_json "$ns" "show bgp vrf ${vrf} ipv4 unicast ${prefix} json" || true)"
+    if [[ -n $json ]] && jq -e \
+      '((.paths // []) | length) > 0' \
+      <<<"$json" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+
+  echo "BGP prefix $prefix in $ns ($vrf) missing from BGP RIB" >&2
+  vtysh_json "$ns" "show bgp vrf ${vrf} ipv4 unicast" >&2 || true
+  return 1
+}
+
+wait_bfd_up() {
+  local ns="$1"
+  local peer="$2"
+  local vrf="${3:-}"
+  local json
+
+  for _ in $(seq 1 40); do
+    json="$(bfd_peers_json "$ns" "$vrf")"
+    if [[ -n $json ]] && jq -e --arg peer "$peer" --arg vrf "$vrf" \
+      'any(.[]; .peer == $peer and ($vrf == "" or .vrf == $vrf) and .status == "up")' \
+      <<<"$json" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.3
   done
 
-  echo "BFD peer $neighbor in $ns failed to come up" >&2
-  ip netns exec "$ns" vtysh -N "$ns" -c "show bfd peers" >&2 || true
+  echo "BFD peer $peer in $ns (vrf=${vrf:-any}) failed to come up" >&2
+  vtysh_json "$ns" "show bfd peers" >&2 || true
   return 1
+}
+
+wait_bfd_down() {
+  local ns="$1"
+  local peer="$2"
+  local vrf="${3:-}"
+  local json
+
+  for _ in $(seq 1 40); do
+    json="$(bfd_peers_json "$ns" "$vrf")"
+    if [[ -n $json ]] && jq -e --arg peer "$peer" --arg vrf "$vrf" \
+      'all(.[]; (.peer != $peer or ($vrf != "" and .vrf != $vrf)) or .status != "up")' \
+      <<<"$json" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+
+  echo "BFD peer $peer in $ns (vrf=${vrf:-any}) remained up" >&2
+  vtysh_json "$ns" "show bfd peers" >&2 || true
+  return 1
+}
+
+wait_vrf_route() {
+  local ns="$1"
+  local vrf="$2"
+  local prefix="$3"
+  local dev="$4"
+  local gw="${5:-}"
+  local json
+
+  for _ in $(seq 1 40); do
+    json="$(ip netns exec "$ns" ip -j route show vrf "$vrf" "$prefix" 2>/dev/null || true)"
+    if [[ -n $json ]] && jq -e --arg dev "$dev" --arg gw "$gw" \
+      'any(.[]; (.dev == $dev or any(.nexthops[]?; .dev == $dev)) and ($gw == "" or .gateway == $gw or any(.nexthops[]?; .gateway == $gw)))' \
+      <<<"$json" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+
+  echo "Kernel VRF $vrf route $prefix in $ns missing dev=$dev gw=${gw:-any}" >&2
+  ip netns exec "$ns" ip route show vrf "$vrf" >&2 || true
+  return 1
+}
+
+vrf_route_get_matches() {
+  local ns="$1"
+  local vrf="$2"
+  local target_ip="$3"
+  local dev="$4"
+  local gw="${5:-}"
+  local json
+
+  json="$(ip netns exec "$ns" ip -j route get vrf "$vrf" "$target_ip" 2>/dev/null || true)"
+  [[ -n $json ]] && jq -e --arg dev "$dev" --arg gw "$gw" \
+    'any(.[]; .dev == $dev and ($gw == "" or .gateway == $gw))' \
+    <<<"$json" >/dev/null 2>&1
 }
 
 print_diagnostic_views() {

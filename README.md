@@ -47,3 +47,9 @@ sudo ./scripts/lab.sh drill                            # Run all 4 isolated ip n
 - `drills/`: 4 isolated `ip netns` scripts using FRR `-N` pathspaces and `STRONGSWAN_CONF` VICI isolation
 - `systemd/`: `frr.service.d/hardening.conf` and `strongswan.service.d/hardening.conf`
 - `docs/`: ADRs and VRF/IPsec operations runbook
+
+
+What Broke During Bring-Up
+FRR CLI scraping vs. JSON: Early BFD, graceful-drain, and PMTUD drills broke on text output differences; switched the drills to parse vtysh JSON output directly.
+
+Safety choice: Used Linux XFRM interfaces enslaved to VRFs instead of legacy VTIs to keep tenant routing tables isolated without endpoint limits.
